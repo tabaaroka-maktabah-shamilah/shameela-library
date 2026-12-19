@@ -4,37 +4,73 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const app = express()
 app.use(express.json({ limit: '1mb' }))
+
 const MCP_URL = process.env.SHAMELA_MCP_URL || 'https://mcp.shamela.ws'
 
-app.post('/api/shamela/search', async (req, res) => {
-  const query = String(req.body?.q || '').trim()
-  const categoryIds = Array.isArray(req.body?.categoryIds)
-    ? req.body.categoryIds.map(Number).filter(Number.isInteger)
-    : []
-  if (!query) return res.status(400).json({ error: 'Masukkan frasa pencarian.' })
-
-  const client = new Client({ name: 'shameela-library', version: '1.0.0' })
-  try {
-    const transport = new StreamableHTTPClientTransport(new URL(MCP_URL))
-    await client.connect(transport)
-    const result = await client.callTool({
-      name: 'shamela_find',
-      arguments: {
-        keywords: [query],
-        difficulty: 'medium',
-        ...(categoryIds.length ? { category_ids: categoryIds } : {})
-      }
-    })
-    if (result.isError) return res.status(502).json({ error: 'MCP Shamela mengembalikan kesalahan.', detail: result.content })
-    return res.json({ source: 'MCP Maktabah Shamela', result: result.structuredContent ?? result.content ?? result })
-  } catch (error) {
-    console.error('MCP Shamela connection failed:', error)
-    return res.status(502).json({
-      error: 'Koneksi ke MCP Shamela gagal.',
-      detail: process.env.NODE_ENV === 'development' ? String(error) : undefined
-    })
-  } finally {
-    try { await client.close() } catch {}
-  }
+async function withMcpClient(fn) {
+const client = new Client({
+name: 'shameela-library',
+version: '1.0.1'
 })
-app.listen(process.env.PORT || 3001, () => console.log('Shameela Library API ready'))
+
+try {
+const transport = new StreamableHTTPClientTransport(new URL(MCP_URL))
+await client.connect(transport)
+return await fn(client)
+} finally {
+try {
+await client.close()
+} catch {}
+}
+}
+
+app.get('/api/health', (_req, res) => {
+res.json({
+status: 'ok',
+app: 'Shameela Library API',
+endpoint: MCP_URL
+})
+})
+
+app.get('/api/mcp/tools', async (_req, res) => {
+try {
+const result = await withMcpClient(client => client.listTools())
+
+res.json({
+  connected: true,
+  endpoint: MCP_URL,
+  toolCount: result.tools.length,
+  tools: result.tools.map(tool => ({
+    name: tool.name,
+    description: tool.description || '',
+    inputSchema: tool.inputSchema || {}
+  }))
+})
+
+} catch (error) {
+console.error('MCP discovery failed:', error)
+
+res.status(502).json({
+  connected: false,
+  endpoint: MCP_URL,
+  error: 'Gagal terhubung atau membaca daftar alat MCP.',
+  detail: process.env.NODE_ENV === 'development'
+    ? String(error)
+    : undefined
+})
+
+}
+})
+
+app.post('/api/shamela/search', (_req, res) => {
+res.status(501).json({
+error: 'Pencarian belum diaktifkan.',
+message: 'Periksa /api/mcp/tools terlebih dahulu.'
+})
+})
+
+const port = Number(process.env.PORT) || 3001
+
+app.listen(port, () => {
+console.log("Shameela Library API ready on port ${port}")
+})
