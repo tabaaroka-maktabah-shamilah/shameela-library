@@ -14,7 +14,9 @@ async function askAI(instructions, input, json = false) {
     body: JSON.stringify({
       model: OPENAI_MODEL,
       instructions,
-      input,
+      input: json
+        ? `Please respond in valid JSON format.\n${input}`
+        : input,
       ...(json ? { text: { format: { type: 'json_object' } } } : {})
     })
   })
@@ -32,7 +34,9 @@ async function askAI(instructions, input, json = false) {
     .map(item => item.text)
     .join('\n')
 
-  if (!output) throw new Error('AI tidak menghasilkan jawaban.')
+  if (!output) {
+    throw new Error('AI tidak menghasilkan jawaban.')
+  }
 
   return output
 }
@@ -79,14 +83,16 @@ export default async function handler(req, res) {
   let client
 
   try {
-    // TAHAP 1: Memahami pertanyaan dan membuat kata kunci Arab
+    // TAHAP 1: Membuat kata kunci pencarian Arab
 
     const keywordResponse = await askAI(
       `Anda adalah asisten peneliti kitab Islam.
-Ubah pertanyaan pengguna menjadi kata kunci pencarian bahasa Arab.
-Pilih 3 sampai 4 frasa Arab yang paling relevan.
+
+Ubah pertanyaan pengguna menjadi 3 sampai 4 frasa pencarian bahasa Arab yang relevan.
+
 Jangan menjawab pertanyaan.
 Jangan mengarang istilah yang tidak relevan.
+
 Keluarkan JSON dengan format:
 {"keywords":["frasa Arab 1","frasa Arab 2","frasa Arab 3"]}`,
       question,
@@ -105,7 +111,7 @@ Keluarkan JSON dengan format:
       throw new Error('AI tidak menemukan kata kunci pencarian.')
     }
 
-    // TAHAP 2: Mencari sumber dalam Maktabah Shamela
+    // TAHAP 2: Menghubungkan Maktabah Shamela
 
     client = new Client({
       name: 'shameela-library',
@@ -147,7 +153,7 @@ Keluarkan JSON dengan format:
       })
     }
 
-    // Batasi teks sumber agar permintaan AI tidak terlalu besar.
+    // TAHAP 3: Mengolah bukti kitab
 
     const evidence = sources.slice(0, 8).map(source => ({
       book_id: source.book_id,
@@ -156,15 +162,15 @@ Keluarkan JSON dengan format:
       text: String(source.text || source.content || '').slice(0, 5000)
     }))
 
-    // TAHAP 3: Menyusun jawaban berdasarkan sumber kitab
+    // TAHAP 4: Menyusun jawaban ilmiah
 
     const answer = await askAI(
       `Anda adalah asisten penelitian fikih dan turats Islam.
 
-Jawablah pertanyaan pengguna berdasarkan bukti dari kitab-kitab yang diberikan.
+Jawablah pertanyaan berdasarkan bukti dari kitab-kitab yang diberikan.
 
 ATURAN WAJIB:
-1. Gunakan hanya informasi yang didukung oleh teks sumber.
+1. Gunakan hanya informasi yang didukung teks sumber.
 2. Jangan mengarang pendapat mazhab, nama ulama, kutipan, kitab, jilid, atau halaman.
 3. Jika sumber belum cukup, katakan secara jujur.
 4. Bedakan pendapat ulama dengan kesimpulan Anda.
