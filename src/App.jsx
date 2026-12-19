@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react'
 import {
   Search, BookOpen, Bookmark, History, Home, Library,
-  ChevronRight, Menu, ExternalLink, X
+  ChevronRight, Menu, ExternalLink, X, MessageCircle,
+  Sparkles, Send, ArrowLeft
 } from 'lucide-react'
 
 const categories = [
@@ -31,23 +32,14 @@ const samples = [
 function getSources(data) {
   if (!data) return []
 
-  if (Array.isArray(data)) {
-    return data.filter(item => item && typeof item === 'object')
-  }
+  if (Array.isArray(data)) return data
 
-  const possibleSources = [
-    data?.evidence?.sources,
-    data?.result?.evidence?.sources,
-    data?.structuredContent?.evidence?.sources,
-    data?.sources,
-    data?.result?.sources
-  ]
-
-  for (const sources of possibleSources) {
-    if (Array.isArray(sources)) return sources
-  }
-
-  return []
+  return (
+    data?.sources ||
+    data?.evidence?.sources ||
+    data?.result?.evidence?.sources ||
+    []
+  )
 }
 
 function getCitationUrl(source) {
@@ -63,7 +55,6 @@ function getBookTitle(source) {
   return (
     source?.book_title ||
     source?.title ||
-    source?.book?.title ||
     source?.book_name ||
     (match ? match[1].replace(/\s*\([^)]*\)\s*$/, '') : '') ||
     `Kitab ID ${source?.book_id || '-'}`
@@ -74,9 +65,11 @@ function getPageLabel(source) {
   const markdown = source?.citation?.markdown || ''
   const match = markdown.match(/\(([^)]*)\)/)
 
-  if (match) return match[1]
-
-  return source?.page_id ? `Halaman ${source.page_id}` : 'Halaman tidak diketahui'
+  return match
+    ? match[1]
+    : source?.page_id
+      ? `Halaman ${source.page_id}`
+      : 'Halaman tidak diketahui'
 }
 
 function getSnippet(source) {
@@ -88,8 +81,11 @@ function getSnippet(source) {
     ''
 
   if (typeof value === 'string') return value
+
   if (Array.isArray(value)) {
-    return value.map(item => typeof item === 'string' ? item : '').join(' ')
+    return value
+      .map(item => typeof item === 'string' ? item : '')
+      .join(' ')
   }
 
   return ''
@@ -107,6 +103,7 @@ function SearchResultCard({ source }) {
         <div className="bookIcon">
           <BookOpen size={21} />
         </div>
+
         <div className="resultTitle">
           <b>{title}</b>
           <small>{page}</small>
@@ -132,7 +129,7 @@ function SearchResultCard({ source }) {
           Maktabah Shamela
         </span>
 
-        {url ? (
+        {url && (
           <a
             className="readButton"
             href={url}
@@ -143,10 +140,6 @@ function SearchResultCard({ source }) {
             Buka Kitab
             <ExternalLink size={14} />
           </a>
-        ) : (
-          <span className="pageLabel">
-            ID halaman: {source?.page_id || '-'}
-          </span>
         )}
       </div>
     </article>
@@ -155,9 +148,14 @@ function SearchResultCard({ source }) {
 
 export default function App() {
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState('search')
   const [tab, setTab] = useState('Beranda')
   const [selected, setSelected] = useState(null)
+
   const [results, setResults] = useState(null)
+  const [answer, setAnswer] = useState('')
+  const [sources, setSources] = useState([])
+
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -169,13 +167,13 @@ export default function App() {
     [query]
   )
 
-  const sources = useMemo(() => getSources(results), [results])
-
-  async function search() {
+  async function searchBooks() {
     if (!query.trim()) return
 
     setLoading(true)
     setResults(null)
+    setAnswer('')
+    setSources([])
     setError('')
 
     try {
@@ -190,17 +188,64 @@ export default function App() {
       const data = await response.json()
 
       if (!response.ok) {
+        throw new Error(data.error || 'Pencarian gagal.')
+      }
+
+      const result = data.result ?? data
+
+      setResults(result)
+      setSources(getSources(result))
+
+    } catch (err) {
+      setError(err.message || 'Terjadi kesalahan.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function askQuestion() {
+    if (!query.trim()) return
+
+    setLoading(true)
+    setAnswer('')
+    setSources([])
+    setResults(null)
+    setError('')
+
+    try {
+      const response = await fetch('/api/shamela/ask', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          question: query.trim()
+        })
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
         throw new Error(
-          data?.error || 'Pencarian Shamela gagal.'
+          data.error || 'Gagal memproses pertanyaan.'
         )
       }
 
-      setResults(data.result ?? data)
+      setAnswer(data.answer || 'Belum ada jawaban.')
+      setSources(data.sources || [])
 
     } catch (err) {
-      setError(err.message || 'Terjadi kesalahan saat mencari kitab.')
+      setError(err.message || 'Terjadi kesalahan.')
     } finally {
       setLoading(false)
+    }
+  }
+
+  function submitQuestion() {
+    if (mode === 'ask') {
+      askQuestion()
+    } else {
+      searchBooks()
     }
   }
 
@@ -208,14 +253,131 @@ export default function App() {
     setSelected(category)
   }
 
+  function changeMode(newMode) {
+    setMode(newMode)
+    setResults(null)
+    setAnswer('')
+    setSources([])
+    setError('')
+  }
+
   return (
     <div className="app">
+
+      <style>{`
+        .modeSelector {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+          margin-top: 20px;
+        }
+
+        .modeButton {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          padding: 13px 8px;
+          border-radius: 12px;
+          border: 1px solid var(--border, #ddd);
+          background: var(--card, white);
+          color: inherit;
+          font-weight: 600;
+          cursor: pointer;
+        }
+
+        .modeButton.active {
+          background: #102b43;
+          color: white;
+          border-color: #102b43;
+        }
+
+        .askIntro {
+          padding: 16px;
+          border-radius: 14px;
+          background: var(--card, #f5f5f5);
+          margin-top: 18px;
+        }
+
+        .askIntro h3 {
+          margin: 0 0 8px;
+        }
+
+        .askIntro p {
+          margin: 0;
+          line-height: 1.6;
+          opacity: .75;
+        }
+
+        .answerCard {
+          padding: 18px;
+          border-radius: 14px;
+          background: var(--card, white);
+          border: 1px solid var(--border, #ddd);
+          line-height: 1.8;
+          margin-top: 15px;
+        }
+
+        .answerText {
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+
+        .answerHeading {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-bottom: 15px;
+          font-weight: 700;
+        }
+
+        .sourceHeading {
+          margin: 25px 0 12px;
+        }
+
+        .questionExamples {
+          display: grid;
+          gap: 9px;
+          margin-top: 15px;
+        }
+
+        .exampleButton {
+          text-align: left;
+          padding: 12px;
+          border: 1px solid var(--border, #ddd);
+          border-radius: 10px;
+          background: var(--card, white);
+          color: inherit;
+          cursor: pointer;
+        }
+
+        .exampleButton:hover {
+          border-color: #547c9b;
+        }
+
+        .loadingBox, .errorBox {
+          padding: 20px;
+          border-radius: 12px;
+          background: var(--card, #f5f5f5);
+          margin-top: 15px;
+        }
+
+        .errorBox {
+          color: #b42318;
+        }
+
+        .resultsList {
+          display: grid;
+          gap: 13px;
+        }
+      `}</style>
 
       <header>
         <div className="brand">
           <div className="brandIcon">
             <BookOpen size={23} />
           </div>
+
           <div>
             <b>SHAMEELA</b>
             <small>LIBRARY · PERPUSTAKAAN DIGITAL</small>
@@ -244,23 +406,93 @@ export default function App() {
             dari berbagai disiplin ilmu.
           </p>
 
+          <div className="modeSelector">
+            <button
+              className={`modeButton ${mode === 'search' ? 'active' : ''}`}
+              onClick={() => changeMode('search')}
+            >
+              <BookOpen size={18} />
+              Cari Kitab
+            </button>
+
+            <button
+              className={`modeButton ${mode === 'ask' ? 'active' : ''}`}
+              onClick={() => changeMode('ask')}
+            >
+              <MessageCircle size={18} />
+              Tanya Masalah
+            </button>
+          </div>
+
           <div className="search">
-            <Search size={19} />
+            {mode === 'ask'
+              ? <MessageCircle size={19} />
+              : <Search size={19} />
+            }
 
             <input
               value={query}
               onChange={e => setQuery(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && search()}
-              placeholder="Cari frasa Arab, judul kitab, atau pengarang…"
+              onKeyDown={e =>
+                e.key === 'Enter' && submitQuestion()
+              }
+              placeholder={
+                mode === 'ask'
+                  ? 'Tanyakan masalah fikih atau keislaman…'
+                  : 'Cari frasa Arab, judul kitab, atau pengarang…'
+              }
             />
 
-            <button onClick={search} disabled={loading}>
-              {loading ? 'Mencari…' : 'Cari'}
+            <button
+              onClick={submitQuestion}
+              disabled={loading}
+            >
+              {loading
+                ? 'Memproses…'
+                : mode === 'ask'
+                  ? 'Tanya'
+                  : 'Cari'
+              }
             </button>
           </div>
+
+          {mode === 'ask' && (
+            <div className="askIntro">
+              <h3>
+                <Sparkles size={18} /> Tanya Masalah
+              </h3>
+
+              <p>
+                Ajukan persoalan menggunakan bahasa sehari-hari.
+                AI akan mencari referensi dari kitab-kitab
+                Maktabah Shamela sebelum menyusun jawaban.
+              </p>
+
+              <div className="questionExamples">
+                {[
+                  'Apa hukum merokok menurut ulama?',
+                  'Bagaimana hukum sogok untuk mendapatkan pekerjaan?',
+                  'Bagaimana hukum tayamum di pesawat?',
+                  'Apa perbedaan pendapat empat mazhab tentang qunut Subuh?'
+                ].map((example, i) => (
+                  <button
+                    key={i}
+                    className="exampleButton"
+                    onClick={() => setQuery(example)}
+                  >
+                    {example}
+                    <ChevronRight
+                      size={15}
+                      style={{ float: 'right' }}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
-        {query && (
+        {mode === 'search' && query && (
           <section className="section">
             <div className="sectionHead">
               <h2>Hasil kategori</h2>
@@ -299,8 +531,13 @@ export default function App() {
         {loading && (
           <section className="section">
             <div className="loadingBox">
-              <BookOpen size={25} />
-              <p>Sedang mencari dalam Maktabah Shamela…</p>
+              <Sparkles size={25} />
+              <p>
+                {mode === 'ask'
+                  ? 'AI sedang menelusuri kitab dan menyusun jawaban…'
+                  : 'Sedang mencari dalam Maktabah Shamela…'
+                }
+              </p>
             </div>
           </section>
         )}
@@ -308,13 +545,68 @@ export default function App() {
         {error && (
           <section className="section">
             <div className="errorBox">
-              <b>Pencarian gagal</b>
+              <b>Terjadi kesalahan</b>
               <p>{error}</p>
             </div>
           </section>
         )}
 
-        {results && !loading && (
+        {mode === 'ask' && answer && !loading && (
+          <section className="section">
+            <div className="sectionHead">
+              <div>
+                <span className="eyebrow">
+                  SHAMEELA AI
+                </span>
+                <h2>Hasil pembahasan</h2>
+              </div>
+            </div>
+
+            <article className="answerCard">
+              <div className="answerHeading">
+                <Sparkles size={20} />
+                Jawaban berdasarkan sumber
+              </div>
+
+              <div className="answerText">
+                {answer}
+              </div>
+            </article>
+
+            <div className="sourceHeading">
+              <span className="eyebrow">
+                REFERENSI
+              </span>
+              <h2>Sumber kitab</h2>
+              <p>
+                {sources.length} sumber ditemukan.
+              </p>
+            </div>
+
+            {sources.length > 0 ? (
+              <div className="resultsList">
+                {sources.map((source, index) => (
+                  <SearchResultCard
+                    key={`${source.book_id || 'book'}-${source.page_id || index}-${index}`}
+                    source={source}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="muted">
+                Tidak ada referensi kitab yang dikembalikan.
+              </p>
+            )}
+
+            <p className="muted" style={{ marginTop: 18 }}>
+              Jawaban AI merupakan bahan penelitian awal.
+              Periksa kembali teks kitab dan konteks pendapat
+              ulama sebelum mengutipnya.
+            </p>
+          </section>
+        )}
+
+        {mode === 'search' && results && !loading && (
           <section className="section">
             <div className="sectionHead">
               <div>
@@ -324,9 +616,7 @@ export default function App() {
                 <h2>Hasil pencarian</h2>
               </div>
 
-              <span>
-                {sources.length} hasil
-              </span>
+              <span>{sources.length} hasil</span>
             </div>
 
             {sources.length > 0 ? (
@@ -343,9 +633,9 @@ export default function App() {
                 <BookOpen size={30} />
                 <b>Hasil belum dapat ditampilkan</b>
                 <p>
-                  Data pencarian diterima, tetapi format
-                  sumber kitab belum dikenali.
+                  Format sumber belum dikenali.
                 </p>
+
                 <details>
                   <summary>Lihat data teknis</summary>
                   <pre className="mcpOutput">
@@ -357,7 +647,7 @@ export default function App() {
           </section>
         )}
 
-        {!query && (
+        {!query && mode === 'search' && (
           <>
             <section className="section">
               <div className="sectionHead">
@@ -446,6 +736,7 @@ export default function App() {
                 className="primary"
                 onClick={() => {
                   setQuery(selected[0])
+                  setMode('search')
                   setSelected(null)
                 }}
               >
@@ -463,7 +754,10 @@ export default function App() {
           onClick={() => {
             setTab('Beranda')
             setQuery('')
+            setMode('search')
             setResults(null)
+            setAnswer('')
+            setSources([])
             setError('')
           }}
         >
@@ -476,7 +770,9 @@ export default function App() {
           onClick={() => {
             setTab('Kategori')
             setQuery('')
+            setMode('search')
             setResults(null)
+            setAnswer('')
           }}
         >
           <Library />
