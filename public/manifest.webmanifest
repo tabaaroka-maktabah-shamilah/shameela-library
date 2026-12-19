@@ -1,0 +1,10 @@
+{
+  "name": "Shameela Library",
+  "short_name": "Shameela",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbfcf9",
+  "theme_color": "#075b48",
+  "description": "Perpustakaan kitab Islam digital",
+  "icons": []
+}
