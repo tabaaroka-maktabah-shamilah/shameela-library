@@ -4,6 +4,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const MCP_URL = process.env.SHAMELA_MCP_URL || 'https://mcp.shamela.ws'
 const GEMINI_MODEL = 'gemini-3.8-flash'
 
+// JEDA
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// GEMINI DENGAN AUTO RETRY
 async function askAI(instructions, input, json = false) {
   const apiKey = process.env.GEMINI_API_KEY
 
@@ -11,57 +15,116 @@ async function askAI(instructions, input, json = false) {
     throw new Error('GEMINI_API_KEY belum dikonfigurasi.')
   }
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: instructions }]
-        },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: input }]
-          }
-        ],
-        generationConfig: {
-          temperature: json ? 0.1 : 0.4,
-          ...(json ? { responseMimeType: 'application/json' } : {})
+  const maxAttempts = 3
+  let lastError
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: instructions }]
+            },
+            contents: [{
+              role: 'user',
+              parts: [{ text: input }]
+            }],
+            generationConfig: {
+              temperature: json ? 0.1 : 0.4,
+              ...(json
+                ? { responseMimeType: 'application/json' }
+                : {})
+            }
+          }),
+          signal: AbortSignal.timeout(60000)
         }
-      })
+      )
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        const error = new Error(
+          data.error?.message || 'Gemini API gagal.'
+        )
+
+        error.status = response.status
+
+        const retryable = [
+          408, 429, 500, 502, 503, 504
+        ].includes(response.status)
+
+        if (!retryable || attempt === maxAttempts) {
+          throw error
+        }
+
+        lastError = error
+
+        const retryAfter = Number(
+          response.headers.get('retry-after')
+        )
+
+        const delay = retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10000)
+          : attempt * 1500 + Math.random() * 1000
+
+        console.log(
+          `Gemini gagal (${response.status}). Percobaan ${attempt + 1}/${maxAttempts} dalam ${Math.round(delay)} ms.`
+        )
+
+        await sleep(delay)
+        continue
+      }
+
+      const output = (
+        data.candidates?.[0]?.content?.parts || []
+      )
+        .map(part => part.text || '')
+        .join('\n')
+        .trim()
+
+      if (!output) {
+        throw new Error(
+          data.promptFeedback?.blockReason ||
+          'Gemini tidak menghasilkan jawaban.'
+        )
+      }
+
+      return output
+
+    } catch (error) {
+      if (error.status) {
+        throw error
+      }
+
+      lastError = error
+
+      if (attempt === maxAttempts) {
+        break
+      }
+
+      const delay = attempt * 1500 + Math.random() * 1000
+
+      console.log(
+        `Gangguan koneksi Gemini. Percobaan ${attempt + 1}/${maxAttempts}.`
+      )
+
+      await sleep(delay)
     }
+  }
+
+  throw new Error(
+    `Gemini gagal setelah ${maxAttempts} percobaan: ${lastError?.message || 'Gangguan tidak diketahui.'}`
   )
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    throw new Error(
-      data.error?.message || 'Gemini API gagal memproses permintaan.'
-    )
-  }
-
-  const output = (data.candidates?.[0]?.content?.parts || [])
-    .map(part => part.text || '')
-    .join('\n')
-    .trim()
-
-  if (!output) {
-    throw new Error(
-      data.promptFeedback?.blockReason ||
-      'Gemini tidak menghasilkan jawaban.'
-    )
-  }
-
-  return output
 }
 
-// Membaca berbagai bentuk hasil MCP
-
+// MEMBACA HASIL MCP
 function parseMcpData(data, depth = 0) {
   if (depth > 5 || data == null) return null
 
@@ -80,6 +143,7 @@ function parseMcpData(data, depth = 0) {
         if (parsed) return parsed
       }
     }
+
     return null
   }
 
@@ -88,19 +152,11 @@ function parseMcpData(data, depth = 0) {
       return data
     }
 
-    if (data.structuredContent) {
-      const parsed = parseMcpData(data.structuredContent, depth + 1)
-      if (parsed) return parsed
-    }
-
-    if (data.result) {
-      const parsed = parseMcpData(data.result, depth + 1)
-      if (parsed) return parsed
-    }
-
-    if (data.content) {
-      const parsed = parseMcpData(data.content, depth + 1)
-      if (parsed) return parsed
+    for (const key of ['structuredContent', 'result', 'content']) {
+      if (data[key]) {
+        const parsed = parseMcpData(data[key], depth + 1)
+        if (parsed) return parsed
+      }
     }
   }
 
@@ -119,6 +175,7 @@ function getSources(data) {
   )
 }
 
+// API UTAMA
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({
@@ -132,7 +189,9 @@ export default async function handler(req, res) {
     })
   }
 
-  const question = String(req.body?.question || '').trim()
+  const question = String(
+    req.body?.question || ''
+  ).trim()
 
   if (!question) {
     return res.status(400).json({
@@ -149,19 +208,19 @@ export default async function handler(req, res) {
   let client
 
   try {
-    // TAHAP 1: Mengubah pertanyaan menjadi kata kunci Arab
+    // TAHAP 1: MEMBUAT KATA KUNCI ARAB
 
     const keywordResponse = await askAI(
       `Anda adalah asisten peneliti kitab Islam.
 
 Ubah pertanyaan pengguna menjadi 3 sampai 4 frasa pencarian bahasa Arab.
 
-Pilih istilah yang lazim digunakan dalam kitab fikih klasik.
+Gunakan istilah yang lazim dalam kitab fikih klasik.
 
 Jangan menjawab pertanyaan.
 Jangan mengarang istilah yang tidak relevan.
 
-Keluarkan JSON valid dengan format:
+Keluarkan JSON valid:
 {"keywords":["frasa Arab 1","frasa Arab 2","frasa Arab 3"]}`,
       question,
       true
@@ -176,10 +235,12 @@ Keluarkan JSON valid dengan format:
       : []
 
     if (!keywords.length) {
-      throw new Error('Gemini tidak menghasilkan kata kunci Arab.')
+      throw new Error(
+        'Gemini tidak menghasilkan kata kunci Arab.'
+      )
     }
 
-    // TAHAP 2: Menghubungkan Maktabah Shamela
+    // TAHAP 2: MENCARI KITAB SHAMELA
 
     client = new Client({
       name: 'shameela-library',
@@ -201,7 +262,9 @@ Keluarkan JSON valid dengan format:
     })
 
     if (searchResult.isError) {
-      throw new Error('Pencarian kitab Shamela mengalami kesalahan.')
+      throw new Error(
+        'Pencarian kitab Shamela mengalami kesalahan.'
+      )
     }
 
     const sources = getSources(searchResult)
@@ -216,7 +279,7 @@ Keluarkan JSON valid dengan format:
       })
     }
 
-    // TAHAP 3: Mengambil bukti dari kitab
+    // TAHAP 3: MENGOLAH SUMBER KITAB
 
     const evidence = sources.slice(0, 8).map(source => ({
       book_id: source.book_id,
@@ -230,7 +293,7 @@ Keluarkan JSON valid dengan format:
       ).slice(0, 5000)
     }))
 
-    // TAHAP 4: Menyusun jawaban berdasarkan sumber
+    // TAHAP 4: MENYUSUN JAWABAN
 
     const answer = await askAI(
       `Anda adalah asisten penelitian fikih dan turats Islam.
