@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react'
 import {
   Search, BookOpen, Bookmark, History, Home, Library,
   ChevronRight, Menu, ExternalLink, X, MessageCircle,
-  Sparkles, Send, ArrowLeft
+  Sparkles
 } from 'lucide-react'
 
 const categories = [
@@ -45,31 +45,77 @@ function getSources(data) {
 function getCitationUrl(source) {
   const markdown = source?.citation?.markdown || ''
   const match = markdown.match(/\]\((https?:\/\/[^)]+)\)/)
+
   return match ? match[1] : ''
 }
 
-function getBookTitle(source) {
+function getCitationLabel(source) {
   const markdown = source?.citation?.markdown || ''
   const match = markdown.match(/\[([^\]]+)\]/)
 
+  return match ? match[1].trim() : ''
+}
+
+function splitCitationLabel(label) {
+  const text = String(label || '').trim()
+
+  // Format: Nama Kitab (٣٤/ ٥٨)
+  const parentheses = text.match(
+    /^(.*?)\s*\(([٠-٩0-9]+)\s*\/\s*([٠-٩0-9]+)\)$/
+  )
+
+  if (parentheses) {
+    return {
+      title: parentheses[1].trim(),
+      volume: parentheses[2],
+      page: parentheses[3]
+    }
+  }
+
+  // Format: Nama Kitab٣٤/ ٥٨
+  const suffix = text.match(
+    /^(.*?)\s*([٠-٩0-9]+)\s*\/\s*([٠-٩0-9]+)$/
+  )
+
+  if (suffix) {
+    return {
+      title: suffix[1].trim(),
+      volume: suffix[2],
+      page: suffix[3]
+    }
+  }
+
+  return {
+    title: text,
+    volume: '',
+    page: ''
+  }
+}
+
+function getBookTitle(source) {
+  const citation = splitCitationLabel(getCitationLabel(source))
+
   return (
     source?.book_title ||
-    source?.title ||
+    citation.title ||
     source?.book_name ||
-    (match ? match[1].replace(/\s*\([^)]*\)\s*$/, '') : '') ||
+    source?.title ||
     `Kitab ID ${source?.book_id || '-'}`
   )
 }
 
 function getPageLabel(source) {
-  const markdown = source?.citation?.markdown || ''
-  const match = markdown.match(/\(([^)]*)\)/)
+  const citation = splitCitationLabel(getCitationLabel(source))
 
-  return match
-    ? match[1]
-    : source?.page_id
-      ? `Halaman ${source.page_id}`
-      : 'Halaman tidak diketahui'
+  if (citation.volume && citation.page) {
+    return `Jilid ${citation.volume} · Halaman ${citation.page}`
+  }
+
+  if (source?.page_id) {
+    return `Halaman ${source.page_id}`
+  }
+
+  return 'Halaman tidak diketahui'
 }
 
 function getSnippet(source) {
@@ -105,7 +151,7 @@ function SearchResultCard({ source }) {
         </div>
 
         <div className="resultTitle">
-          <b>{title}</b>
+          <b dir="auto">{title}</b>
           <small>{page}</small>
         </div>
       </div>
@@ -300,6 +346,9 @@ export default function App() {
         }
 
         .askIntro h3 {
+          display: flex;
+          align-items: center;
+          gap: 8px;
           margin: 0 0 8px;
         }
 
@@ -369,6 +418,67 @@ export default function App() {
         .resultsList {
           display: grid;
           gap: 13px;
+        }
+
+        .resultTitle {
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+
+        .resultTitle b {
+          overflow-wrap: anywhere;
+          line-height: 1.6;
+        }
+
+        .resultTitle small {
+          opacity: .7;
+          font-size: 12px;
+        }
+
+        .resultSnippet {
+          line-height: 1.9;
+          overflow-wrap: anywhere;
+          text-align: right;
+          font-size: 15px;
+        }
+
+        .resultAuthor {
+          font-size: 13px;
+          opacity: .7;
+          margin-top: 10px;
+        }
+
+        .resultBottom {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+          margin-top: 15px;
+        }
+
+        .sourceLabel {
+          font-size: 12px;
+          opacity: .65;
+        }
+
+        .readButton {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 9px 12px;
+          border-radius: 9px;
+          background: #102b43;
+          color: white;
+          text-decoration: none;
+          font-size: 13px;
+          font-weight: 600;
+        }
+
+        .readButton:hover {
+          opacity: .85;
         }
       `}</style>
 
@@ -773,6 +883,8 @@ export default function App() {
             setMode('search')
             setResults(null)
             setAnswer('')
+            setSources([])
+            setError('')
           }}
         >
           <Library />
